@@ -1,4 +1,5 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light}body{margin:0;padding:0}img{max-width:100%}[hidden]{display:none!important}</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.js"></script>
 <title>Gestão de Fretes</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -205,35 +206,78 @@ function pendencias(f){
 }
 
 
-/* ---------- dados: arquivo dados.json publicado + edição local no navegador ---------- */
-const EDIT=(()=>{const q=/[?&]editar\b/.test(location.search);try{if(q)localStorage.setItem("fretes_editor","1");return localStorage.getItem("fretes_editor")==="1"}catch(e){return q}})();
-const LS="fretes_local_v1";
-let store={fretes:{},cadastros:{}}, meta={dirty:false,exportedAt:0};
-function persist(){if(!EDIT)return;try{localStorage.setItem(LS,JSON.stringify({dirty:meta.dirty,exportedAt:meta.exportedAt,data:snapshotData(meta.exportedAt)}))}catch(e){}}
-function snapshotData(t){const c=store.cadastros;return {geradoEm:t||0,fretes:Object.values(store.fretes).sort((a,b)=>a.no-b.no),cadastros:{transportadoras:c.transportadoras?.itens||[],clientes:c.clientes?.itens||[],ocorrencias:c.ocorrencias?.itens||[]}}}
+/* ---------- Supabase: login, leitura e gravação compartilhadas ---------- */
+const SB_URL="https://gvzhavkpqjowyovbyzrj.supabase.co", SB_KEY="sb_publishable_S8vbP1R80jdC3T9Z6QkUhw_Skea6Fhn";
+let sb=null, EDIT=false, user=null, booting=true, bootErr="";
+let store={fretes:{},cadastros:{}};
+const L={fretes:[],cadastros:[]};
+const snap=n=>({docs:Object.entries(store[n]).map(([id,d])=>({id,data:()=>d}))});
+const emit=n=>L[n].forEach(cb=>setTimeout(()=>cb(snap(n)),0));
+const clone=o=>JSON.parse(JSON.stringify(o));
+const fail=r=>{if(r&&r.error)throw new Error(r.error.message||"erro de rede")};
+async function checkEditor(){
+  EDIT=false; if(!user)return;
+  try{const r=await sb.from("editores").select("email").limit(1);EDIT=!!(r.data&&r.data.length)}catch(e){}
+}
 async function loadAll(){
-  let pub=null,loc=null;
-  try{pub=await fetch("dados.json?v="+Date.now()).then(r=>r.json())}catch(e){}
-  try{loc=JSON.parse(localStorage.getItem(LS)||"null")}catch(e){}
-  let src=pub;
-  if(EDIT&&loc&&loc.data&&(loc.dirty||!pub||(pub.geradoEm||0)<(loc.exportedAt||0))){src=loc.data;meta.dirty=!!loc.dirty;meta.exportedAt=loc.exportedAt||0}
-  else if(pub)meta.exportedAt=pub.geradoEm||0;
-  if(src){src.fretes.forEach(f=>store.fretes[idOf(f.no)]=f);const c=src.cadastros||{};store.cadastros={transportadoras:{itens:c.transportadoras||[]},clientes:{itens:c.clientes||[]},ocorrencias:{itens:c.ocorrencias||[]}}}
+  const [a,b]=await Promise.all([sb.from("fretes").select("no,data").order("no").range(0,4999),sb.from("cadastros").select("id,itens")]);
+  fail(a);fail(b);
+  store={fretes:{},cadastros:{}};
+  a.data.forEach(r=>store.fretes[idOf(r.no)]=r.data);
+  b.data.forEach(r=>store.cadastros[r.id]={itens:r.itens});
+}
+function listenRealtime(){
+  try{
+    sb.channel("fretes-live").on("postgres_changes",{event:"*",schema:"public",table:"fretes"},p=>{
+      if(p.eventType==="DELETE"){const no=p.old&&p.old.no;if(no!=null)delete store.fretes[idOf(no)]}
+      else if(p.new&&p.new.data)store.fretes[idOf(p.new.no)]=p.new.data;
+      emit("fretes")}).subscribe();
+    sb.channel("cad-live").on("postgres_changes",{event:"*",schema:"public",table:"cadastros"},p=>{
+      if(p.new&&p.new.id)store.cadastros[p.new.id]={itens:p.new.itens};emit("cadastros")}).subscribe();
+  }catch(e){}
+}
+async function boot(){
+  if(typeof supabase==="undefined")throw new Error("Não foi possível carregar a biblioteca do Supabase (sem internet?).");
+  sb=supabase.createClient(SB_URL,SB_KEY);
+  const {data}=await sb.auth.getSession(); user=data&&data.session?data.session.user:null;
+  await checkEditor(); await loadAll(); listenRealtime();
 }
 function makeDb(){
-  const L={fretes:[],cadastros:[]};
-  const snap=n=>({docs:Object.entries(store[n]).map(([id,d])=>({id,data:()=>d}))});
-  const emit=n=>L[n].forEach(cb=>setTimeout(()=>cb(snap(n)),0));
   return {collection:n=>({onSnapshot:cb=>{L[n].push(cb);setTimeout(()=>cb(snap(n)),0);return()=>{}}}),
     doc:path=>{const [n,id]=path.split("/");return {
-      set:async d=>{store[n][id]=JSON.parse(JSON.stringify(d));meta.dirty=true;persist();emit(n)},
-      delete:async()=>{delete store[n][id];meta.dirty=true;persist();emit(n)}}}}
+      set:async d=>{
+        const r=n==="fretes"?await sb.from("fretes").upsert({no:+id,data:d,atualizado_em:new Date().toISOString()}):await sb.from("cadastros").upsert({id,itens:d.itens});
+        fail(r); store[n][id]=clone(d); emit(n)},
+      delete:async()=>{const r=await sb.from("fretes").delete().eq("no",+id);fail(r);delete store[n][id];emit(n)}}}}
 }
-function exportar(){
-  const t=Date.now(),data=snapshotData(t);
-  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));a.download="dados.json";document.body.appendChild(a);a.click();a.remove();
-  meta.exportedAt=t;meta.dirty=false;persist();
-  showBanner("Arquivo dados.json baixado. Envie para o GitHub, substituindo o dados.json atual, para os gestores verem os números novos.","ok");
+function loginHTML(){return `<div class="empty" style="max-width:420px;margin:30px auto;text-align:left"><h2>Entrar para lançar fretes</h2>
+  <p class="muted">Só quem lança precisa entrar. Os gestores veem o dashboard sem senha.</p>
+  <form id="lgform"><div class="f"><label for="lg-email">E-mail</label><input id="lg-email" type="email" autocomplete="username" required></div>
+  <div class="f" style="margin-top:10px"><label for="lg-pw">Senha</label><input id="lg-pw" type="password" autocomplete="current-password" required></div>
+  <div id="lgmsg" style="margin-top:10px"></div><div class="row"><button class="btn pri" type="submit">Entrar</button><button class="btn" type="button" data-go="dash">Cancelar</button></div></form></div>`}
+async function doLogin(){
+  const em=$("#lg-email").value.trim(),pw=$("#lg-pw").value,msg=$("#lgmsg");
+  msg.innerHTML="";
+  const r=await sb.auth.signInWithPassword({email:em,password:pw});
+  if(r.error){msg.innerHTML=`<div class="notice err">E-mail ou senha incorretos.</div>`;return}
+  user=r.data.user; await checkEditor(); view=EDIT?"lista":"dash";
+  banner=EDIT?null:{t:"Você entrou, mas este e-mail não está na lista de quem pode lançar fretes.",k:"err"}; render();
+}
+async function doLogout(){await sb.auth.signOut();user=null;EDIT=false;view="dash";banner=null;render()}
+async function importar(){
+  const b=$("#imp"); if(b)b.disabled=true;
+  const msg=t=>{const el=$("#impmsg");if(el)el.textContent=t};
+  try{
+    msg("Lendo o histórico…");
+    const dd=await fetch("dados.json").then(r=>r.json());
+    const c=dd.cadastros;
+    fail(await sb.from("cadastros").upsert([{id:"transportadoras",itens:c.transportadoras},{id:"clientes",itens:c.clientes},{id:"ocorrencias",itens:c.ocorrencias}]));
+    for(let i=0;i<dd.fretes.length;i+=40){
+      fail(await sb.from("fretes").upsert(dd.fretes.slice(i,i+40).map(f=>({no:f.no,data:f}))));
+      msg("Gravando fretes… "+Math.min(i+40,dd.fretes.length)+" de "+dd.fretes.length);
+    }
+    await loadAll(); emit("fretes"); emit("cadastros"); msg("Pronto.");
+  }catch(e){showBanner("A importação parou: "+(e.message||e)+". Pode tentar de novo; não duplica.","err"); if(b)b.disabled=false}
 }
 
 /* ---------- persistência ---------- */
@@ -260,33 +304,19 @@ function startDb(){
   },e=>{loaded.c=true;showBanner("Erro ao ler os cadastros: "+(e.message||e.code),"err")});
 }
 
-async function importar(){
-  const b=$("#imp"); if(b)b.disabled=true;
-  const msg=t=>{const el=$("#impmsg");if(el)el.textContent=t};
-  try{
-    msg("Lendo arquivos…");
-    const dd=await fetch("dados.json").then(r=>r.json()); const fr=dd.fretes, cd=dd.cadastros;
-    await write("cadastros/transportadoras",{itens:cd.transportadoras});
-    await write("cadastros/clientes",{itens:cd.clientes});
-    await write("cadastros/ocorrencias",{itens:cd.ocorrencias});
-    let i=0,ok=0;
-    const worker=async()=>{while(i<fr.length){const f=fr[i++];await db.doc("fretes/"+idOf(f.no)).set(f);ok++;msg("Gravando fretes… "+ok+" de "+fr.length)}};
-    await Promise.all([worker(),worker(),worker(),worker()]);
-    msg("Pronto: "+ok+" fretes importados.");
-  }catch(e){showBanner("A importação parou: "+(e.message||e.code||e)+". Pode tentar de novo; o que já foi gravado não duplica.","err"); if(b)b.disabled=false}
-}
 
 /* ---------- telas ---------- */
 function render(){
-  $("#nav").innerHTML=[["dash","Dashboard"],["lista","Fretes"],...(EDIT?[["cad","Cadastros"]]:[])].map(([k,t])=>`<button data-go="${k}" ${(view===k||(view==="editor"&&k==="lista"))?'aria-current="page"':""}>${t}</button>`).join("")+(EDIT?`<button class="btn sm" data-act="export" style="margin-left:8px">Baixar dados${meta.dirty?" ●":""}</button>`:"");
+  $("#nav").innerHTML=[["dash","Dashboard"],["lista","Fretes"],...(EDIT?[["cad","Cadastros"]]:[])].map(([k,t])=>`<button data-go="${k}" ${(view===k||(view==="editor"&&k==="lista"))?'aria-current="page"':""}>${t}</button>`).join("")+(user?`<button class="btn sm" data-act="logout" style="margin-left:8px" title="${esc(user.email||"")}">Sair</button>`:`<button class="btn sm" data-act="login" style="margin-left:8px">Entrar</button>`);
   const el=$("#app");
-  if(!db){el.innerHTML=`<div class="empty"><h2>Armazenamento indisponível</h2><p class="muted">Não foi possível carregar os dados.</p></div>`;return}
+  if(!db){el.innerHTML=booting?`<div class="empty"><span class="mas"><img src="mascote.png" alt=""></span><p class="muted">Carregando…</p></div>`:`<div class="empty"><h2>Não foi possível carregar os dados</h2><p class="muted">${esc(bootErr)}</p></div>`;return}
   const bn=banner?`<div class="notice ${banner.k||""}">${esc(banner.t)}</div>`:"";
+  if(view==="login"){el.innerHTML=bn+loginHTML();return}
   if(view==="editor"){el.innerHTML=bn+editorHTML();updateDerived();return}
   if(!loaded.f||!loaded.c){el.innerHTML=bn+`<div class="empty"><p class="muted">Carregando dados…</p></div>`;return}
   if(!fretes.length){el.innerHTML=bn+`<div class="empty"><span class="mas"><img src="mascote.png" alt=""></span><h2>Nenhum frete gravado ainda</h2>
-    <p class="muted">Os dados ainda não foram publicados neste site.</p>
-    <p>${EDIT?`<button class="btn pri" data-act="novo">Novo frete</button>`:""}</p><p class="muted" id="impmsg"></p></div>`;return}
+    <p class="muted">Ainda não há fretes gravados no banco.</p>
+    <p>${EDIT?`<button class="btn pri" id="imp" data-act="import">Carregar histórico da planilha</button> <button class="btn" data-act="novo">Novo frete</button>`:`<span class="muted">Entre com seu e-mail para carregar os dados.</span>`}</p><p class="muted" id="impmsg"></p></div>`;return}
   el.innerHTML=bn+(view==="dash"?dashHTML():view==="lista"?listaHTML():cadHTML());
 }
 
@@ -462,7 +492,8 @@ document.addEventListener("click",async ev=>{
   if(t.dataset.open){openEditor(fretes.find(f=>f.no==t.dataset.open));return}
   const a=t.dataset.act, i=+t.dataset.i, L=t.dataset.list;
   if(a==="import")return importar();
-  if(a==="export")return exportar();
+  if(a==="login"){view="login";banner=null;render();return}
+  if(a==="logout")return doLogout();
   if(a==="novo")return openEditor(null);
   if(a==="voltar"){view="lista";render();return}
   if(a==="soPend"){flt.pend=true;view="lista";try{location.hash="fretes"}catch(e){}render();return}
@@ -492,6 +523,7 @@ function bind(ev){
   else return;
   updateDerived();
 }
+document.addEventListener("submit",ev=>{if(ev.target.id==="lgform"){ev.preventDefault();doLogin()}});
 document.addEventListener("input",bind); document.addEventListener("change",ev=>{if(ev.target.type==="checkbox"||ev.target.tagName==="SELECT"||ev.target.type==="date")bind(ev)});
 
 
@@ -614,8 +646,8 @@ function tabelasHTML(D){
 /* ---------- início ---------- */
 render();
 (async()=>{
-  try{await loadAll();db=makeDb()}catch(e){db=null}
-  if(db)startDb(); else render();
+  try{await boot();db=makeDb()}catch(e){db=null;bootErr=e.message||String(e)}
+  booting=false; if(db)startDb(); else render();
   setTimeout(()=>{if(db&&(!loaded.f||!loaded.c)){loaded.f=loaded.c=true;render()}},10000);
 })();
 </script>
