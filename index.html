@@ -563,7 +563,6 @@ function dashHTML(){
   const tiles=`<div class="tiles">
    <div class="tile hero-n"><span class="k">Valor pago às transportadoras</span><b>${brl0(D.pago)}</b><small>${D.F.length} fretes no período</small></div>
    <div class="tile hero-n"><span class="k">Valor total das notas fiscais</span><b>${brl0(D.nf)}</b><small>base do cálculo do % de frete</small></div>
-   <div class="tile hero-n"><span class="k">Fretes com CT-e lançado</span><b>${D.F.filter(f=>custo(f)>0).length}</b><small>base dos valores pagos</small></div>
    <div class="tile hero-n"><span class="k">% frete médio</span><b>${pct1(D.pm)}</b>${D.pm!=null?meterHTML(D.pm,0.10,0.05,okF):""}<small>${D.pm!=null?badge(okF,okF?"Dentro da meta":"Acima da meta"):""} meta: até 5,0%</small></div></div>
   <div class="tiles">
    <div class="tile"><span class="k">Fretes fechados</span><b>${D.fechados}</b><small>entregues + pendentes</small></div>
@@ -574,9 +573,7 @@ function dashHTML(){
   const hero=`<div class="hero"><span class="mas"><img src="mascote.png" alt=""></span><div><h2>Painel de Fretes</h2></div>
    <div class="ctl"><select id="dano" aria-label="Ano">${D.anos.map(a=>`<option ${a===dash.ano?"selected":""}>${a}</option>`).join("")}</select>
    <select id="dmes" aria-label="Mês"><option value="">Todos os meses</option>${mesNome.map((m,i)=>`<option value="${String(i+1).padStart(2,"0")}" ${dash.mes===String(i+1).padStart(2,"0")?"selected":""}>${m}</option>`).join("")}</select></div></div>`;
-  const pend=fretes.filter(f=>pendencias(f).length).length;
-  return hero+tiles+`<div class="charts">${chTransp(D)}${chStatus(D)}${chMensal(D)}${chPct(D)}${chComp(D)}${chFin(D)}</div>`+tabelasHTML(D)+
-   (pend?`<div class="notice">${pend} fretes têm campos a completar (NF, CT-e, entrega ou justificativa), o que pode deixar alguns indicadores incompletos. <button class="btn sm" data-act="soPend">Ver na lista</button></div>`:"");
+  return hero+tiles+`<div class="charts">${chTransp(D)}${chStatus(D)}${chMensal(D)}${chPct(D)}${chComp(D)}${chFin(D)}</div>`+tabelasHTML(D);
 }
 function hbars(rows,fmt,tipfn){
   const max=Math.max(1,...rows.map(r=>r.v));
