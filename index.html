@@ -146,6 +146,8 @@ details.tabs{margin-top:8px} details.tabs summary{cursor:pointer;font-weight:600
 .empty .mas{background:#fff;border-radius:50%;width:92px;height:92px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);margin-bottom:8px}
 .empty .mas img{height:70px;width:70px;object-fit:contain}
 :root{--pend:#7f93b8}
+nav .btn{margin:0 0 0 8px;color:var(--navy);background:#fff;border:1px solid #fff;padding:6px 14px;border-radius:6px;font-weight:600}
+nav .btn:hover{background:var(--yel);border-color:var(--yel);color:var(--navy)}
 @media (max-width:640px){.hero .ctl{margin-left:0}.navwrap{width:100%;justify-content:space-between}}
 @media (max-width:640px){.kpi{border-right:0;border-bottom:1px solid var(--kline)} .kpi:last-child{border-bottom:0}}
 @media (prefers-reduced-motion:no-preference){.btn{transition:border-color .12s}}
@@ -316,7 +318,7 @@ function render(){
   if(!loaded.f||!loaded.c){el.innerHTML=bn+`<div class="empty"><p class="muted">Carregando dados…</p></div>`;return}
   if(!fretes.length){el.innerHTML=bn+`<div class="empty"><span class="mas"><img src="mascote.png" alt=""></span><h2>Nenhum frete gravado ainda</h2>
     <p class="muted">Ainda não há fretes gravados no banco.</p>
-    <p>${EDIT?`<button class="btn pri" id="imp" data-act="import">Carregar histórico da planilha</button> <button class="btn" data-act="novo">Novo frete</button>`:`<span class="muted">Entre com seu e-mail para carregar os dados.</span>`}</p><p class="muted" id="impmsg"></p></div>`;return}
+    <p>${EDIT?`<button class="btn pri" id="imp" data-act="import">Carregar histórico da planilha</button> <button class="btn" data-act="novo">Novo frete</button>`:`<button class="btn pri" data-act="login">Entrar para carregar os dados</button>`}</p><p class="muted" id="impmsg"></p></div>`;return}
   el.innerHTML=bn+(view==="dash"?dashHTML():view==="lista"?listaHTML():cadHTML());
 }
 
@@ -325,7 +327,7 @@ function filtered(){
   return fretes.filter(f=>{
     if(flt.mes&&!(f.data||"").startsWith(flt.mes))return false;
     if(flt.tr&&(f.transportadora||"")!==flt.tr)return false;
-    if(flt.st&&status(f).t!==flt.st)return false;
+    if(flt.st&&!(flt.st==="Pendentes de entrega"?["No prazo","Fora do prazo"].includes(status(f).t):status(f).t===flt.st))return false;
     if(flt.pend&&!pendencias(f).length)return false;
     if(q){const hay=[code(f.no),f.origem,f.cliente,f.transportadora,f.finalidade,f.movimento,f.tipoOriginal,...(f.nfs||[]).map(n=>n.nf),...(f.ctes||[]).map(c=>c.cte)].join(" ").toLowerCase();if(!hay.includes(q))return false}
     return true;
@@ -340,7 +342,7 @@ function listaHTML(){
   const L=filtered();
   const meses=[...new Set(fretes.map(f=>(f.data||"").slice(0,7)).filter(Boolean))].sort().reverse();
   const trs=[...new Set(fretes.map(f=>f.transportadora).filter(Boolean))].sort();
-  const sts=["No prazo","Fora do prazo","Entregue no prazo","Entregue em atraso","Sem previsão"];
+  const sts=["Pendentes de entrega","No prazo","Fora do prazo","Entregue no prazo","Entregue em atraso","Sem previsão"];
   const rows=L.slice(0,300).map(f=>{const s=status(f),p=pendencias(f);return `<tr ${EDIT?`data-open="${f.no}"`:""}>
     <td class="mono">${code(f.no)}</td><td class="mono">${dmy(f.data)}</td>
     <td>${esc(f.cliente||"—")} <span class="muted">${esc(f.uf||"")}</span></td>
@@ -496,6 +498,7 @@ document.addEventListener("click",async ev=>{
   if(a==="logout")return doLogout();
   if(a==="novo")return openEditor(null);
   if(a==="voltar"){view="lista";render();return}
+  if(a==="verPend"){ev.preventDefault();flt={q:"",mes:dash.mes?dash.ano+"-"+dash.mes:"",tr:"",st:"Pendentes de entrega",pend:false};view="lista";try{location.hash="fretes"}catch(e){}render();return}
   if(a==="soPend"){flt.pend=true;view="lista";try{location.hash="fretes"}catch(e){}render();return}
   if(a==="save")return salvar();
   if(a==="del-frete"){ if(t.dataset.sure){try{await db.doc("fretes/"+idOf(draft.no)).delete();view="lista";banner={t:code(draft.no)+" excluído.",k:"ok"};render()}catch(e){$("#msg").innerHTML=`<div class="notice err">Não foi possível excluir: ${esc(e.message||e.code)}</div>`}}else{t.dataset.sure="1";t.textContent="Clique de novo para confirmar a exclusão"}return}
@@ -564,7 +567,7 @@ function dashHTML(){
    <div class="tile"><span class="k">Fretes fechados</span><b>${D.fechados}</b><small>entregues + pendentes</small></div>
    <div class="tile"><span class="k">Entregas no prazo</span><b>${D.st.no}</b><small>entregues até a data prevista</small></div>
    <div class="tile"><span class="k">Entregas em atraso</span><b>${D.st.at}</b><small>entregues após a data prevista</small></div>
-   <div class="tile"><span class="k">Entregas pendentes</span><b>${D.st.pen}</b><small>${D.st.fora?D.st.fora+" já fora do prazo":"nenhuma fora do prazo"}</small></div>
+   <div class="tile"><span class="k">Entregas pendentes</span><b>${D.st.pen}</b><small>${D.st.fora?D.st.fora+" já fora do prazo":"nenhuma fora do prazo"} · <a href="#fretes" data-act="verPend" style="color:var(--head);font-weight:600">ver lista</a></small></div>
    <div class="tile"><span class="k">% entregas no prazo</span><b>${pct1(D.pPrazo)}</b>${D.pPrazo!=null?meterHTML(D.pPrazo,1,0.95,okP):""}<small>${D.pPrazo!=null?badge(okP,okP?"Dentro da meta":"Abaixo da meta"):""} meta: 95% ou mais</small></div></div>`;
   const hero=`<div class="hero"><span class="mas"><img src="mascote.png" alt=""></span><div><h2>Painel de Fretes</h2></div>
    <div class="ctl"><select id="dano" aria-label="Ano">${D.anos.map(a=>`<option ${a===dash.ano?"selected":""}>${a}</option>`).join("")}</select>
